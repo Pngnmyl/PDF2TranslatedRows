@@ -11,9 +11,13 @@ def test_main_explains_when_tkinter_is_missing(monkeypatch, capsys):
             raise ModuleNotFoundError("No module named 'tkinter'")
         return real_import(name, *a, **k)
 
+    shown = []
+    # 本物の窓(Windowsのメッセージ窓)を出すとテストが止まるので、出す代わりに記録する
+    monkeypatch.setattr(gui, "_show_native_error", shown.append)
     monkeypatch.setattr(builtins, "__import__", fake_import)
     assert gui.main() == 1
     assert "tkinter" in capsys.readouterr().err
+    assert shown and "tkinter" in shown[0]
 
 
 def test_window_builds_and_runs_a_job_with_fake_widgets(tmp_path, monkeypatch):
