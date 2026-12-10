@@ -51,3 +51,90 @@ def test_window_builds_and_runs_a_job_with_fake_widgets(tmp_path, monkeypatch):
     app._poll()  # 終了の検出と、経過の反映
     assert not app.busy
     assert app.xlsx.get().endswith("b_rows.xlsx")
+
+
+def _fake_app(monkeypatch, profiles_dir):
+    from unittest.mock import MagicMock
+
+    class Var:
+        def __init__(self, value=""):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, v):
+            self.value = v
+
+    class Text:
+        def __init__(self, *a, **k):
+            self.value = ""
+
+        def delete(self, *a):
+            self.value = ""
+
+        def insert(self, _index, text):
+            self.value += text
+
+        def get(self, *a):
+            return self.value + "\n"  # 本物の Text も末尾に改行を付けて返す
+
+        def __getattr__(self, name):  # ログ欄の操作(yview・see など)は、何もしない
+            return MagicMock()
+
+    tk = MagicMock()
+    tk.StringVar, tk.BooleanVar, tk.Text = Var, Var, Text
+    monkeypatch.setattr(gui, "own_profiles_dir", lambda: profiles_dir)
+    from pdf2rows.profile import list_profiles
+    monkeypatch.setattr(gui, "installed_profile_names", lambda: [p.name for p in list_profiles([profiles_dir])[0]])
+    monkeypatch.setattr(gui, "load_profile_by_name",
+                        lambda name: __import__("pdf2rows.profile", fromlist=["x"]).find_profile(name, [profiles_dir]))
+    box = MagicMock()
+    return gui.App(MagicMock(), tk, MagicMock(), MagicMock(), box), box
+
+
+def test_profile_tab_creates_edits_and_reloads_a_profile(tmp_path, monkeypatch):
+    from pdf2rows.profile import load_profile
+    app, box = _fake_app(monkeypatch, tmp_path)
+
+    app._new_profile()
+    app.profile_vars["name"].set("sicp")
+    app.profile_vars["title"].set("SICP")
+    app.profile_vars["heading_font"].set("Times-Bold")
+    app.profile_texts["extra_rules"].insert("1.0", "式は残す。")
+    app._save_profile()
+    saved = load_profile(tmp_path / "sicp.toml")
+    assert saved.heading_font == "Times-Bold" and saved.extra_rules == ("式は残す。",)
+    assert not box.showwarning.called
+
+    # 読み込んだ設定は、同じ名前なら確かめずに上書き保存する
+    app._new_profile()
+    assert app.profile_vars["heading_font"].get() != "Times-Bold"
+    app.chosen_profile.set("sicp")
+    app._load_profile()
+    assert app.profile_vars["heading_font"].get() == "Times-Bold"
+    app.profile_vars["subject"].set("計算機科学の教科書")
+    app._save_profile()
+    assert not box.askyesno.called
+    assert load_profile(tmp_path / "sicp.toml").subject == "計算機科学の教科書"
+
+
+def test_profile_tab_asks_before_replacing_another_file(tmp_path, monkeypatch):
+    from pdf2rows.profile import load_profile
+    app, box = _fake_app(monkeypatch, tmp_path)
+    for title in ("A", "B"):
+        app._new_profile()
+        app.profile_vars["name"].set("sicp")
+        app.profile_vars["title"].set(title)
+        box.askyesno.return_value = False
+        app._save_profile()
+    assert box.askyesno.called
+    assert load_profile(tmp_path / "sicp.toml").title == "A"  # 断ったので元のまま
+
+
+def test_profile_tab_shows_bad_input_instead_of_saving(tmp_path, monkeypatch):
+    app, box = _fake_app(monkeypatch, tmp_path)
+    app._new_profile()
+    app._save_profile()  # 名前が空
+    assert box.showwarning.called
+    assert not list(tmp_path.glob("*.toml"))

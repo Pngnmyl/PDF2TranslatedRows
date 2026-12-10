@@ -56,7 +56,7 @@ PDFの見た目(見出しのフォント、コードの字下げ、ヘッダー�
 python -m pdf2rows profile list                       # 自分で作った設定を一覧
 python -m pdf2rows profile inspect 新しい本.pdf       # フォント・文字サイズ・左端位置の使われ方を一覧
 python -m pdf2rows profile new sicp --title "Structure and Interpretation of Computer Programs"
-                                                      # → profiles/sicp.toml を作る(これを本に合わせて編集)
+                                                      # → profiles/sicp.toml を作る(これを本に合わせて編集。GUIの「③ 本の設定」でも可)
 python -m pdf2rows profile show sicp                  # 中身を表示(各行に説明つき)
 python -m pdf2rows 新しい本.pdf --profile sicp        # 名前・タイトル(一部でも可)・.tomlのパスで指定できる
 ```
@@ -173,10 +173,13 @@ python -m pdf2rows compare "本_rows.xlsx" --models gemma4:12b qwen2.5:14b-instr
 
 - 「① 表を作る」: PDFと本の設定を選んで実行します。できた表は、自動で②の入力欄に入ります。
 - 「② 翻訳する」: 表・モデル・行の範囲などを入れて実行します。経過のバーが進みます。
+- 「③ 本の設定」: 設定を新しく作る、または読み込んで直し、`profiles/名前.toml` に保存します。
+  「PDFを調べる」で `profile inspect` の結果がログ欄に出るので、それを見ながら値を合わせます。
+  保存した設定は、①の「本の設定」の一覧に出ます。同じ名前の別の設定を上書きするときは確かめます。
 - 「停止」: 途中で止めます。結果は10行ごとに保存済みなので、同じ設定でもう一度押すと続きから再開します(最大9行ぶんはやり直し)。
 - 中では、これまでの `pdf2rows ...` のコマンドをそのまま呼んでいます。ログ欄の先頭に、実際のコマンドが出ます。
 - 脚注だけの翻訳、`pick`(差分の取り出し)、`compare` は、まだ窓にありません。コマンドで使ってください。
-- 開発環境(Linux)に Tkinter が無く、窓の見た目と操作は Windows で確かめていません。中身(コマンドの組み立て・実行・停止)はテストしてあります。
+- 開発環境(Linux)に Tkinter が無く、窓の見た目と操作は Windows で確かめていません。中身(コマンドの組み立て・実行・停止、設定の読み込み・保存)はテストしてあります。
 
 ## このソフトを使わずに他のAIで作るプロンプト
 
@@ -248,3 +251,7 @@ Ollama との通信は偽のクライアントで置き換えているので、�
 ## 取り扱いの注意
 
 自分が適法に入手したPDFを、自分の学習に使う用途を想定しています。作った訳や解説の表を、第三者に配布・公開しないでください。
+
+## ライセンス
+
+[MIT License](LICENSE)。

@@ -1,7 +1,8 @@
-"""pdf2rows の簡易GUI(Tkinter)。「表を作る」と「翻訳する」の2つの操作を、窓から行う。
+"""pdf2rows の簡易GUI(Tkinter)。「表を作る」「翻訳する」「本の設定」を、窓から行う。
 
 中身のコマンドは、これまでの `pdf2rows ...` をそのまま別プロセスで呼ぶだけ。
-入力の検証・引数の組み立ては gui_commands.py、プロセスの実行・停止は gui_runner.py にある。
+入力の検証・引数の組み立ては gui_commands.py、設定の入力欄 ⇔ 設定ファイルは gui_profile.py、
+プロセスの実行・停止は gui_runner.py にある。
 起動: pdf2rows-gui.bat(または  python -m pdf2rows.gui)
 """
 from __future__ import annotations
@@ -12,8 +13,11 @@ from pathlib import Path
 
 from pdf2rows.cli import DEFAULT_MODEL, default_output_path
 from pdf2rows.gui_commands import (
-    SHEET_CHOICES, ExtractForm, FormError, TranslateForm, build_extract_args, build_translate_args,
-    parse_progress_line,
+    SHEET_CHOICES, ExtractForm, FormError, TranslateForm, build_extract_args, build_inspect_args,
+    build_translate_args, parse_progress_line,
+)
+from pdf2rows.gui_profile import (
+    BASIC, FIELDS, FLAG, LINES, READING, TRANSLATION, blank_fields, profile_to_fields, save_fields,
 )
 from pdf2rows.gui_runner import Job, python_command
 
@@ -28,6 +32,17 @@ def installed_profile_names() -> list[str]:
     return [p.name for p in profiles]
 
 
+def load_profile_by_name(name: str):
+    from pdf2rows.profile import find_profile, search_dirs
+    return find_profile(name, search_dirs())
+
+
+def own_profiles_dir() -> Path:
+    """設定を保存するフォルダ(作業フォルダの profiles/。コマンドと同じ場所)。"""
+    from pdf2rows.profile import user_profiles_dir
+    return user_profiles_dir()
+
+
 class App:
     def __init__(self, root, tk, ttk, filedialog, messagebox):
         self.root, self.tk, self.ttk = root, tk, ttk
@@ -38,7 +53,7 @@ class App:
         self.busy = False
         self.after_success = None
         root.title("pdf2rows")
-        root.geometry("760x640")
+        root.geometry("900x820")
         self._build_tabs()
         self._build_log_area()
         root.after(POLL_MS, self._poll)
@@ -52,6 +67,8 @@ class App:
         self.tab_translate = ttk.Frame(notebook, padding=8)
         notebook.add(self.tab_extract, text="① 表を作る")
         notebook.add(self.tab_translate, text="② 翻訳する")
+        self.tab_profile = ttk.Frame(notebook, padding=8)
+        notebook.add(self.tab_profile, text="③ 本の設定")
 
         # ① 表を作る
         self.pdf = tk.StringVar()
@@ -60,7 +77,8 @@ class App:
         f = self.tab_extract
         self._file_row(f, 0, "PDF", self.pdf, self._pick_pdf)
         ttk.Label(f, text="本の設定").grid(row=1, column=0, sticky="w", pady=4)
-        ttk.Combobox(f, textvariable=self.profile, values=installed_profile_names()).grid(row=1, column=1, sticky="we")
+        self.extract_profile_box = ttk.Combobox(f, textvariable=self.profile, values=installed_profile_names())
+        self.extract_profile_box.grid(row=1, column=1, sticky="we")
         ttk.Label(f, text="(空欄=汎用の既定値)").grid(row=1, column=2, sticky="w")
         self._file_row(f, 2, "出力(空欄=PDFと同じ場所)", self.output, self._pick_output, save=True)
         self._run_button(f, 3, "表を作る", self._run_extract)
@@ -95,6 +113,69 @@ class App:
         self._run_button(t, 8, "翻訳する", self._run_translate)
         t.columnconfigure(1, weight=1)
 
+        self._build_profile_tab(self.tab_profile)
+
+    def _build_profile_tab(self, p):
+        """③ 本の設定: 既存の設定を読み込んで直す、または新しく作る。PDFを調べた結果はログ欄に出る。"""
+        tk, ttk = self.tk, self.ttk
+        self.editing_name = ""  # 読み込んだ設定の名前(新規なら空)。別の名前で保存するときだけ上書きを確かめる
+        self.profile_vars: dict = {}
+        self.profile_texts: dict = {}
+
+        top = ttk.Frame(p)
+        top.grid(row=0, column=0, columnspan=2, sticky="we")
+        ttk.Label(top, text="設定").pack(side="left")
+        self.chosen_profile = tk.StringVar()
+        self.profile_box = ttk.Combobox(top, textvariable=self.chosen_profile, values=installed_profile_names(),
+                                        state="readonly", width=30)
+        self.profile_box.pack(side="left", padx=4)
+        ttk.Button(top, text="読み込む", command=self._load_profile).pack(side="left")
+        ttk.Button(top, text="新しく作る", command=self._new_profile).pack(side="left", padx=4)
+
+        basic = ttk.Frame(p)
+        basic.grid(row=1, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        reading = ttk.LabelFrame(p, text="PDFの読み取り(「PDFを調べる」の結果を見て合わせる)", padding=6)
+        reading.grid(row=2, column=0, sticky="nswe", padx=(0, 4), pady=4)
+        translation = ttk.LabelFrame(p, text="翻訳", padding=6)
+        translation.grid(row=2, column=1, sticky="nswe", pady=4)
+        frames = {BASIC: basic, READING: reading, TRANSLATION: translation}
+        rows = {BASIC: 0, READING: 0, TRANSLATION: 0}
+        for field in FIELDS:
+            frame, row = frames[field.group], rows[field.group]
+            rows[field.group] += 1
+            if field.kind == FLAG:
+                var = tk.BooleanVar(value=False)
+                ttk.Checkbutton(frame, text=field.label, variable=var).grid(row=row, column=0, columnspan=2, sticky="w")
+                self.profile_vars[field.key] = var
+                continue
+            ttk.Label(frame, text=field.label).grid(row=row, column=0, sticky="nw", pady=2)
+            if field.kind == LINES:
+                text = tk.Text(frame, height=3, width=28, wrap="none")
+                text.grid(row=row, column=1, sticky="we")
+                self.profile_texts[field.key] = text
+            else:
+                var = tk.StringVar()
+                ttk.Entry(frame, textvariable=var, width=28).grid(row=row, column=1, sticky="we")
+                self.profile_vars[field.key] = var
+            if field.key == "glossary_path":
+                ttk.Button(frame, text="選ぶ…", command=self._pick_glossary).grid(row=row, column=2, padx=(4, 0))
+        for frame in frames.values():
+            frame.columnconfigure(1, weight=1)
+
+        bottom = ttk.Frame(p)
+        bottom.grid(row=3, column=0, columnspan=2, sticky="we", pady=(4, 0))
+        self.inspect_pdf = tk.StringVar()
+        ttk.Label(bottom, text="調べるPDF").pack(side="left")
+        ttk.Entry(bottom, textvariable=self.inspect_pdf).pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(bottom, text="選ぶ…", command=self._pick_inspect_pdf).pack(side="left")
+        inspect = ttk.Button(bottom, text="PDFを調べる", command=self._run_inspect)
+        inspect.pack(side="left", padx=4)
+        self.run_buttons.append(inspect)
+        ttk.Button(bottom, text="保存", command=self._save_profile).pack(side="left")
+        p.columnconfigure(0, weight=1)
+        p.columnconfigure(1, weight=1)
+        self._show_profile_fields(blank_fields())
+
     def _build_log_area(self):
         tk, ttk = self.tk, self.ttk
         bar = ttk.Frame(self.root)
@@ -124,11 +205,90 @@ class App:
         button.grid(row=row, column=0, columnspan=3, sticky="we", pady=(10, 0))
         self.run_buttons.append(button)
 
+    # ---- 本の設定 ----
+    def _show_profile_fields(self, fields: dict):
+        for key, value in fields.items():
+            if key in self.profile_texts:
+                widget = self.profile_texts[key]
+                widget.delete("1.0", "end")
+                widget.insert("1.0", value)
+            else:
+                self.profile_vars[key].set(value)
+
+    def _read_profile_fields(self) -> dict:
+        fields = {key: var.get() for key, var in self.profile_vars.items()}
+        for key, widget in self.profile_texts.items():
+            fields[key] = widget.get("1.0", "end")
+        return fields
+
+    def _load_profile(self):
+        name = self.chosen_profile.get()
+        if not name:
+            self.messagebox.showinfo("設定", "読み込む設定を選んでください。")
+            return
+        from pdf2rows.profile import ProfileError
+        try:
+            profile = load_profile_by_name(name)
+        except ProfileError as e:
+            self.messagebox.showwarning("読み込めません", str(e))
+            return
+        self.editing_name = profile.name
+        self._show_profile_fields(profile_to_fields(profile, own_profiles_dir()))
+        self.status.set(f"設定「{profile.name}」を読み込みました")
+
+    def _new_profile(self):
+        self.editing_name = ""
+        self.chosen_profile.set("")
+        self._show_profile_fields(blank_fields())
+        self.status.set("新しい設定: 名前とタイトルを入れ、PDFを調べて値を合わせてから保存します")
+
+    def _save_profile(self):
+        fields = self._read_profile_fields()
+        directory = own_profiles_dir()
+        try:
+            try:
+                # 読み込んだ設定を同じ名前で保存するときは、確かめずに上書きする
+                path = save_fields(fields, directory, overwrite=fields["name"].strip() == self.editing_name != "")
+            except FileExistsError as e:
+                if not self.messagebox.askyesno("確認", f"{e.args[0]} は既にあります。上書きしますか?"):
+                    return
+                path = save_fields(fields, directory, overwrite=True)
+        except FormError as e:
+            self.messagebox.showwarning("入力を確かめてください", str(e))
+            return
+        self.editing_name = path.stem
+        names = installed_profile_names()
+        self.profile_box.configure(values=names)
+        self.extract_profile_box.configure(values=names)
+        self.chosen_profile.set(path.stem)
+        self._append(f"設定を保存しました: {path}")
+        self.status.set(f"設定「{path.stem}」を保存しました")
+
+    def _run_inspect(self):
+        try:
+            args = build_inspect_args(self.inspect_pdf.get())
+        except FormError as e:
+            self.messagebox.showwarning("入力を確かめてください", str(e))
+            return
+        self._start(args)
+
+    def _pick_glossary(self):
+        path = self.filedialog.askopenfilename(filetypes=[("テキスト", "*.txt")])
+        if path:
+            self.profile_vars["glossary_path"].set(path)
+
+    def _pick_inspect_pdf(self):
+        path = self.filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
+        if path:
+            self.inspect_pdf.set(path)
+
     # ---- ファイル選択 ----
     def _pick_pdf(self):
         path = self.filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
         if path:
             self.pdf.set(path)
+            if not self.inspect_pdf.get():
+                self.inspect_pdf.set(path)  # ③で調べるPDFにも入れておく
 
     def _pick_output(self):
         path = self.filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])

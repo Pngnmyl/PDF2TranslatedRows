@@ -69,6 +69,11 @@ def build_extract_args(form: ExtractForm) -> list[str]:
     return args
 
 
+def build_inspect_args(pdf: str) -> list[str]:
+    """PDFのフォント・文字サイズ・位置を一覧するコマンド(設定値を決める手がかり)。"""
+    return ["profile", "inspect", _existing_file("PDF", pdf)]
+
+
 def build_translate_args(form: TranslateForm) -> list[str]:
     args = ["translate", _existing_file("表(xlsx)", form.xlsx)]
     if not form.model.strip():
