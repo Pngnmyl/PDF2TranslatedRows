@@ -1,0 +1,254 @@
+"""pdf2rows の簡易GUI(Tkinter)。「表を作る」と「翻訳する」の2つの操作を、窓から行う。
+
+中身のコマンドは、これまでの `pdf2rows ...` をそのまま別プロセスで呼ぶだけ。
+入力の検証・引数の組み立ては gui_commands.py、プロセスの実行・停止は gui_runner.py にある。
+起動: pdf2rows-gui.bat(または  python -m pdf2rows.gui)
+"""
+from __future__ import annotations
+
+import queue
+import sys
+from pathlib import Path
+
+from pdf2rows.cli import DEFAULT_MODEL, default_output_path
+from pdf2rows.gui_commands import (
+    SHEET_CHOICES, ExtractForm, FormError, TranslateForm, build_extract_args, build_translate_args,
+    parse_progress_line,
+)
+from pdf2rows.gui_runner import Job, python_command
+
+SUGGESTED_MODELS = ("gemma4:12b", "qwen2.5:14b-instruct", "qwen3.5:9b", DEFAULT_MODEL)
+POLL_MS = 100  # 別プロセスの出力を窓へ反映する間隔
+
+
+def installed_profile_names() -> list[str]:
+    """登録済みの本の設定の名前(読めない設定は飛ばす)。"""
+    from pdf2rows.profile import list_profiles, search_dirs
+    profiles, _broken = list_profiles(search_dirs())
+    return [p.name for p in profiles]
+
+
+class App:
+    def __init__(self, root, tk, ttk, filedialog, messagebox):
+        self.root, self.tk, self.ttk = root, tk, ttk
+        self.filedialog, self.messagebox = filedialog, messagebox
+        self.lines: queue.Queue[str] = queue.Queue()  # 別スレッドから窓へ渡す(Tkは窓のスレッドからしか触れない)
+        self.job: Job | None = None
+        self.run_buttons: list = []
+        self.busy = False
+        self.after_success = None
+        root.title("pdf2rows")
+        root.geometry("760x640")
+        self._build_tabs()
+        self._build_log_area()
+        root.after(POLL_MS, self._poll)
+
+    # ---- 画面の組み立て ----
+    def _build_tabs(self):
+        tk, ttk = self.tk, self.ttk
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="x", padx=8, pady=8)
+        self.tab_extract = ttk.Frame(notebook, padding=8)
+        self.tab_translate = ttk.Frame(notebook, padding=8)
+        notebook.add(self.tab_extract, text="① 表を作る")
+        notebook.add(self.tab_translate, text="② 翻訳する")
+
+        # ① 表を作る
+        self.pdf = tk.StringVar()
+        self.profile = tk.StringVar()
+        self.output = tk.StringVar()
+        f = self.tab_extract
+        self._file_row(f, 0, "PDF", self.pdf, self._pick_pdf)
+        ttk.Label(f, text="本の設定").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Combobox(f, textvariable=self.profile, values=installed_profile_names()).grid(row=1, column=1, sticky="we")
+        ttk.Label(f, text="(空欄=汎用の既定値)").grid(row=1, column=2, sticky="w")
+        self._file_row(f, 2, "出力(空欄=PDFと同じ場所)", self.output, self._pick_output, save=True)
+        self._run_button(f, 3, "表を作る", self._run_extract)
+        f.columnconfigure(1, weight=1)
+
+        # ② 翻訳する
+        self.xlsx = tk.StringVar()
+        self.model = tk.StringVar(value=SUGGESTED_MODELS[0])
+        self.rows = tk.StringVar()
+        self.sheet = tk.StringVar(value=SHEET_CHOICES[0])
+        self.no_think = tk.BooleanVar(value=True)
+        self.overwrite = tk.BooleanVar(value=False)
+        self.timeout = tk.StringVar()
+        self.num_ctx = tk.StringVar()
+        t = self.tab_translate
+        self._file_row(t, 0, "表(xlsx)", self.xlsx, self._pick_xlsx)
+        ttk.Label(t, text="モデル").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Combobox(t, textvariable=self.model, values=SUGGESTED_MODELS).grid(row=1, column=1, sticky="we")
+        ttk.Label(t, text="行の範囲(空欄=全件)").grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Entry(t, textvariable=self.rows).grid(row=2, column=1, sticky="we")
+        ttk.Label(t, text="例: 1-20 / 198,234-240").grid(row=2, column=2, sticky="w")
+        ttk.Label(t, text="対象のシート").grid(row=3, column=0, sticky="w", pady=4)
+        ttk.Combobox(t, textvariable=self.sheet, values=SHEET_CHOICES, state="readonly").grid(row=3, column=1, sticky="we")
+        ttk.Checkbutton(t, text="考えさせない(--no-think。gemma4・qwen3.5 では必須)", variable=self.no_think
+                        ).grid(row=4, column=0, columnspan=3, sticky="w")
+        ttk.Checkbutton(t, text="翻訳済みの行もやり直す(--overwrite。手で直した行は上書きされます)", variable=self.overwrite
+                        ).grid(row=5, column=0, columnspan=3, sticky="w")
+        ttk.Label(t, text="待ち時間(秒、空欄=600)").grid(row=6, column=0, sticky="w", pady=4)
+        ttk.Entry(t, textvariable=self.timeout, width=10).grid(row=6, column=1, sticky="w")
+        ttk.Label(t, text="num_ctx(空欄=4096)").grid(row=7, column=0, sticky="w", pady=4)
+        ttk.Entry(t, textvariable=self.num_ctx, width=10).grid(row=7, column=1, sticky="w")
+        self._run_button(t, 8, "翻訳する", self._run_translate)
+        t.columnconfigure(1, weight=1)
+
+    def _build_log_area(self):
+        tk, ttk = self.tk, self.ttk
+        bar = ttk.Frame(self.root)
+        bar.pack(fill="x", padx=8)
+        self.progress = ttk.Progressbar(bar, mode="determinate")
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.stop_button = ttk.Button(bar, text="停止", command=self._stop, state="disabled")
+        self.stop_button.pack(side="left", padx=(8, 0))
+        self.status = tk.StringVar(value="待機中")
+        ttk.Label(self.root, textvariable=self.status).pack(anchor="w", padx=8)
+        frame = ttk.Frame(self.root)
+        frame.pack(fill="both", expand=True, padx=8, pady=8)
+        self.log = tk.Text(frame, height=14, wrap="word", state="disabled")
+        scroll = ttk.Scrollbar(frame, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+
+    def _file_row(self, parent, row, label, var, command, save=False):
+        ttk = self.ttk
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=4)
+        ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="we")
+        ttk.Button(parent, text="選ぶ…", command=command).grid(row=row, column=2, padx=(4, 0))
+
+    def _run_button(self, parent, row, text, command):
+        button = self.ttk.Button(parent, text=text, command=command)
+        button.grid(row=row, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        self.run_buttons.append(button)
+
+    # ---- ファイル選択 ----
+    def _pick_pdf(self):
+        path = self.filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
+        if path:
+            self.pdf.set(path)
+
+    def _pick_output(self):
+        path = self.filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
+        if path:
+            self.output.set(path)
+
+    def _pick_xlsx(self):
+        path = self.filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")])
+        if path:
+            self.xlsx.set(path)
+
+    # ---- 実行 ----
+    def _run_extract(self):
+        form = ExtractForm(self.pdf.get(), self.profile.get(), self.output.get())
+        try:
+            args = build_extract_args(form)
+        except FormError as e:
+            self.messagebox.showwarning("入力を確かめてください", str(e))
+            return
+        # 完了したら、できた表を②の入力欄に入れる(続けて翻訳できるように)
+        produced = form.output.strip() or str(default_output_path(Path(form.pdf.strip())))
+        self._start(args, after_success=lambda: self.xlsx.set(produced))
+
+    def _run_translate(self):
+        form = TranslateForm(self.xlsx.get(), self.model.get(), self.rows.get(), self.sheet.get(),
+                             self.no_think.get(), self.overwrite.get(), self.timeout.get(), self.num_ctx.get())
+        try:
+            args = build_translate_args(form)
+        except FormError as e:
+            self.messagebox.showwarning("入力を確かめてください", str(e))
+            return
+        if form.overwrite and not self.messagebox.askyesno(
+                "確認", "翻訳済みの行をやり直します。手で直した行も、自動翻訳で上書きされます。続けますか?"):
+            return
+        self._start(args)
+
+    def _start(self, args, after_success=None):
+        if self.job is not None and self.job.running:
+            return
+        self._set_running(True)
+        self.progress.configure(value=0, maximum=1)
+        self._append("> pdf2rows " + " ".join(args))
+        self.after_success = after_success
+        self.job = Job(python_command(args), self.lines.put)
+        self.job.start()
+
+    def _stop(self):
+        if self.job is not None:
+            self.job.stop()
+            self.status.set("停止しています…")
+
+    def _set_running(self, running: bool):
+        self.busy = running
+        for button in self.run_buttons:
+            button.configure(state="disabled" if running else "normal")
+        self.stop_button.configure(state="normal" if running else "disabled")
+        self.status.set("実行中…" if running else "待機中")
+
+    # ---- 出力の反映 ----
+    def _append(self, line: str):
+        self.log.configure(state="normal")
+        self.log.insert("end", line + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _poll(self):
+        # 先に「終わったか」を調べてから出力を空にする(終わった後に届いた行を取りこぼさないため)
+        finished = self.busy and self.job is not None and not self.job.running
+        try:
+            while True:
+                line = self.lines.get_nowait()
+                self._append(line)
+                progress = parse_progress_line(line)
+                if progress:
+                    done, total = progress
+                    self.progress.configure(maximum=total, value=done)
+                    self.status.set(f"実行中… {done}/{total}")
+        except queue.Empty:
+            pass
+        if finished:
+            self._finished()
+        self.root.after(POLL_MS, self._poll)
+
+    def _finished(self):
+        job = self.job
+        self._set_running(False)
+        if job.stopped:
+            self._append("停止しました。翻訳なら、ここまでの結果は10行ごとに保存済みです。同じ設定でもう一度押すと、続きから再開します。")
+        elif job.returncode == 0:
+            self._append("終わりました。")
+            if self.after_success:
+                self.after_success()
+        else:
+            self._append(f"エラーで終わりました(コード {job.returncode})。上の表示を確かめてください。")
+
+
+def _show_native_error(message: str) -> None:
+    """Tkが使えないとき用の、Windows標準のメッセージ窓。Windows以外では何もしない。"""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, message, "pdf2rows", 0x10)
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
+def main() -> int:
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, ttk
+    except ImportError:
+        message = ("tkinter が見つかりません。python.org の Python を入れ直し、"
+                   "インストーラで「tcl/tk and IDLE」にチェックを入れてください。")
+        print("エラー: " + message, file=sys.stderr)  # pythonw(コンソール無し)では出ないので、窓でも知らせる
+        _show_native_error(message)
+        return 1
+    root = tk.Tk()
+    App(root, tk, ttk, filedialog, messagebox)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

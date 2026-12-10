@@ -1,0 +1,14 @@
+# 実行環境
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 書籍のPDFと、その内容を含む期待値(公開しない)
+tests/fixtures/
+
+# 手元で作った表・自分用の設定(同梱の pdf2rows/profiles/ は含める)
+*.xlsx
+*.xlsm
+*.pdf
+/profiles/
