@@ -179,6 +179,11 @@ def user_profiles_dir() -> Path:
     return Path.cwd() / "profiles"
 
 
+def glossaries_dir() -> Path:
+    """用語集ファイルを置くフォルダ(作業フォルダの glossaries/。profiles/ と並ぶ)。"""
+    return Path.cwd() / "glossaries"
+
+
 def search_dirs() -> list[Path]:
     return [user_profiles_dir(), bundled_profiles_dir()]
 

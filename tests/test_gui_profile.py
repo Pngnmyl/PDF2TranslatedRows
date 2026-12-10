@@ -103,3 +103,21 @@ def test_inspect_args(tmp_path):
     assert build_inspect_args(str(pdf)) == ["profile", "inspect", str(pdf)]
     with pytest.raises(FormError, match="PDF"):
         build_inspect_args("")
+
+
+def test_a_glossary_in_the_glossaries_folder_is_written_relative_to_the_profile(tmp_path):
+    # profiles/ と glossaries/ は、どちらも作業フォルダの中に並ぶ
+    profiles, glossaries = tmp_path / "profiles", tmp_path / "glossaries"
+    profiles.mkdir(), glossaries.mkdir()
+    (glossaries / "math.txt").write_text("theorem = 定理\n", encoding="utf-8")
+    path = save_fields(filled(glossary_path=str(glossaries / "math.txt")), profiles)
+    assert '"../glossaries/math.txt"' in path.read_text(encoding="utf-8")  # フォルダごと移しても読める
+    assert load_profile(path).glossary_path.resolve() == (glossaries / "math.txt").resolve()
+    assert profile_to_fields(load_profile(path), profiles)["glossary_path"] == "../glossaries/math.txt"
+
+
+def test_glossaries_folder_is_next_to_profiles(tmp_path, monkeypatch):
+    from pdf2rows.profile import glossaries_dir, user_profiles_dir
+    monkeypatch.chdir(tmp_path)
+    assert glossaries_dir() == tmp_path / "glossaries"
+    assert glossaries_dir().parent == user_profiles_dir().parent

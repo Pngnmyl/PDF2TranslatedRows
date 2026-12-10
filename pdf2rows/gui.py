@@ -37,6 +37,12 @@ def load_profile_by_name(name: str):
     return find_profile(name, search_dirs())
 
 
+def glossaries_dir() -> Path:
+    """用語集ファイルを置くフォルダ。「選ぶ…」で最初に開く。"""
+    from pdf2rows.profile import glossaries_dir as folder
+    return folder()
+
+
 def own_profiles_dir() -> Path:
     """設定を保存するフォルダ(作業フォルダの profiles/。コマンドと同じ場所)。"""
     from pdf2rows.profile import user_profiles_dir
@@ -273,7 +279,9 @@ class App:
         self._start(args)
 
     def _pick_glossary(self):
-        path = self.filedialog.askopenfilename(filetypes=[("テキスト", "*.txt")])
+        folder = glossaries_dir()
+        folder.mkdir(parents=True, exist_ok=True)  # まだ無ければ作ってから開く
+        path = self.filedialog.askopenfilename(initialdir=str(folder), filetypes=[("テキスト", "*.txt")])
         if path:
             self.profile_vars["glossary_path"].set(path)
 

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -137,9 +138,18 @@ def _glossary_path(text: str, profiles_dir: Path) -> Path | None:
 
 
 def _glossary_text(path: Path | None, profiles_dir: Path) -> str:
+    """設定ファイルに書く用語集のパス。
+
+    profiles/ の中 → ファイル名だけ。profiles/ と並ぶ glossaries/ の中 → ../glossaries/名前。
+    (どちらも、フォルダごと移しても読めるように相対で書く。)それ以外 → そのままのパス。
+    """
     if path is None:
         return ""
-    try:
-        return str(Path(path).resolve().relative_to(Path(profiles_dir).resolve()))
-    except ValueError:
-        return str(path)
+    target, profiles = Path(path).resolve(), Path(profiles_dir).resolve()
+    for base in (profiles, profiles.parent / "glossaries"):
+        try:
+            target.relative_to(base)
+        except ValueError:
+            continue
+        return Path(os.path.relpath(target, profiles)).as_posix()
+    return str(path)

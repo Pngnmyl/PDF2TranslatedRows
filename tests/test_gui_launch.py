@@ -142,3 +142,13 @@ def test_profile_tab_shows_bad_input_instead_of_saving(tmp_path, monkeypatch):
     app._save_profile()  # 名前が空
     assert box.showwarning.called
     assert not list(tmp_path.glob("*.toml"))
+
+
+def test_glossary_dialog_opens_in_the_glossaries_folder(tmp_path, monkeypatch):
+    app, _box = _fake_app(monkeypatch, tmp_path / "profiles")
+    monkeypatch.setattr(gui, "glossaries_dir", lambda: tmp_path / "glossaries")
+    app.filedialog.askopenfilename.return_value = ""
+    app._pick_glossary()
+    kwargs = app.filedialog.askopenfilename.call_args.kwargs
+    assert kwargs["initialdir"] == str(tmp_path / "glossaries")
+    assert (tmp_path / "glossaries").is_dir()  # 無ければ作ってから開く
